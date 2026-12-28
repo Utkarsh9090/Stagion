@@ -3,7 +3,7 @@ import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword
 } from 'firebase/auth';
-import { auth } from '../firebase.js';
+import { getFirebaseAuth, initFirebase } from '../firebase.js';
 import { ensureUserProfile } from '../services/userDb.js';
 
 function friendlyAuthError(err) {
@@ -32,8 +32,13 @@ export default function AuthModal({ initialMode = 'login', onClose, onSuccess })
     e.preventDefault();
     setError('');
 
+    let auth = getFirebaseAuth();
     if (!auth) {
-      setError('Firebase Auth is not configured. Check client/.env.');
+      const state = await initFirebase({ force: true });
+      auth = state?.auth || null;
+    }
+    if (!auth) {
+      setError('Firebase Auth is not configured. Check the root .env file on the server.');
       return;
     }
 
@@ -63,7 +68,7 @@ export default function AuthModal({ initialMode = 'login', onClose, onSuccess })
       <div className="auth-card" onClick={(e) => e.stopPropagation()}>
         <div className="auth-header">
           <div>
-            <h2>{mode === 'login' ? 'Sign In to StageScope' : 'Create Your Account'}</h2>
+            <h2>{mode === 'login' ? 'Sign In to Stagion' : 'Create Your Account'}</h2>
             <p className="muted small">
               Unlock <strong>1→2 Transition breakouts</strong>, personal <strong>Watchlist</strong>, and <strong>Paper Trading</strong> synced with Firebase.
             </p>
