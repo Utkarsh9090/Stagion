@@ -1,4 +1,6 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import { createCapabilityUnavailable } from './schemas/marketData.js';
@@ -7,7 +9,49 @@ import { JsonStore } from './services/storage.js';
 import { buildTradePlan } from './services/scoringEngine.js';
 import { buildChartIndicators } from './services/indicators/chartIndicators.js';
 
-export function createApp({ scanner = null, store = null } = {}) {
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Always load the single root .env file regardless of workspace cwd
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+
+/**
+ * Extract only the Firebase web-app config keys from server environment variables.
+ * Prefers `FIREBASE_*` names and falls back to `VITE_FIREBASE_*` for compatibility.
+ */
+export function readFirebaseClientConfig(env = process.env) {
+  const pick = (primary, fallback) =>
+    String(env[primary] || env[fallback] || '')
+      .trim()
+      .replace(/^["']+|["',]+$/g, '')
+      .trim();
+  const config = {
+    apiKey: pick('FIREBASE_API_KEY', 'VITE_FIREBASE_API_KEY'),
+    authDomain: pick('FIREBASE_AUTH_DOMAIN', 'VITE_FIREBASE_AUTH_DOMAIN'),
+    databaseURL: pick('FIREBASE_DATABASE_URL', 'VITE_FIREBASE_DATABASE_URL'),
+    projectId: pick('FIREBASE_PROJECT_ID', 'VITE_FIREBASE_PROJECT_ID'),
+    storageBucket: pick('FIREBASE_STORAGE_BUCKET', 'VITE_FIREBASE_STORAGE_BUCKET'),
+    messagingSenderId: pick('FIREBASE_MESSAGING_SENDER_ID', 'VITE_FIREBASE_MESSAGING_SENDER_ID'),
+    appId: pick('FIREBASE_APP_ID', 'VITE_FIREBASE_APP_ID'),
+    measurementId: pick('FIREBASE_MEASUREMENT_ID', 'VITE_FIREBASE_MEASUREMENT_ID')
+  };
+
+  const missingFields = [];
+  if (!config.apiKey) missingFields.push('FIREBASE_API_KEY / VITE_FIREBASE_API_KEY');
+  if (!config.projectId) missingFields.push('FIREBASE_PROJECT_ID / VITE_FIREBASE_PROJECT_ID');
+  if (!config.appId) missingFields.push('FIREBASE_APP_ID / VITE_FIREBASE_APP_ID');
+  if (!config.databaseURL) missingFields.push('FIREBASE_DATABASE_URL / VITE_FIREBASE_DATABASE_URL');
+
+  const configured = Boolean(config.apiKey && config.projectId && config.appId);
+  const rtdbConfigured = Boolean(configured && config.databaseURL);
+
+  return {
+    configured,
+    rtdbConfigured,
+    config,
+    missingFields
+  };
+}
+
+export function createApp({ scanner = null, store = null, env = process.env } = {}) {
   const app = express();
   const dataStore = store || new JsonStore();
   const scannerService = scanner || new ScannerService({ store: dataStore });
@@ -32,10 +76,16 @@ export function createApp({ scanner = null, store = null } = {}) {
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
-      service: 'stagescope-server',
+      service: 'stagion-server',
       dataSource: 'yfinance',
       timestamp: new Date().toISOString()
     });
+  });
+
+  // Server-served Firebase web configuration loaded strictly from root .env
+  app.get('/api/config/firebase', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(readFirebaseClientConfig(env));
   });
 
   app.get('/api/data/capabilities', async (_req, res) => {
@@ -109,7 +159,7 @@ export function createApp({ scanner = null, store = null } = {}) {
       if (!sym) return res.status(400).json({ error: 'Invalid stock symbol format.' });
       const months = Math.min(Math.max(Number(req.query.months || 24), 6), 60);
       const timeframe = String(req.query.timeframe || '1W').toUpperCase();
-      const hist = await scannerService.getStockHistory(sym, { timeframe, months });
+      const hist = await scannerService.getStockHistory(sym, { timeframe, months, includeInfo: false });
       const candles = hist.candles || [];
       const indicators = buildChartIndicators(candles);
       res.json({
@@ -129,7 +179,8 @@ export function createApp({ scanner = null, store = null } = {}) {
       const sym = sanitizeSymbol(req.params.symbol);
       if (!sym) return res.status(400).json({ error: 'Invalid stock symbol format.' });
       const riskAmount = req.query.riskAmount ? Number(req.query.riskAmount) : null;
-      const analysis = await scannerService.analyzeSymbol(sym, { riskAmount });
+      const includeChart = req.query.includeChart === 'true';
+      const analysis = await scannerService.analyzeSymbol(sym, { riskAmount, includeChart });
       res.json(analysis);
     } catch (err) {
       res.status(502).json({ error: err.message });
@@ -139,9 +190,11 @@ export function createApp({ scanner = null, store = null } = {}) {
   // Research-only Trade Plan Calculator endpoint
   app.post('/api/stocks/:symbol/trade-plan', async (req, res) => {
     try {
+      const sym = sanitizeSymbol(req.params.symbol);
+      if (!sym) return res.status(400).json({ error: 'Invalid stock symbol format.' });
       const riskAmount = req.body?.riskAmount ? Number(req.body.riskAmount) : null;
       const trancheSplit = req.body?.trancheSplit !== false;
-      const analysis = await scannerService.analyzeSymbol(req.params.symbol);
+      const analysis = await scannerService.analyzeSymbol(sym);
       const plan = buildTradePlan({
         classification: analysis.classification,
         userRiskAmount: riskAmount,
@@ -179,8 +232,21 @@ export function createApp({ scanner = null, store = null } = {}) {
   app.post('/api/analysis/batch', async (req, res) => {
     try {
       const symbols = Array.isArray(req.body?.symbols) ? req.body.symbols : [];
-      const result = await scannerService.analyzeSymbolsList(symbols);
+      const refresh = req.body?.refresh === true;
+      const result = await scannerService.analyzeSymbolsList(symbols, { refresh });
       res.json(result);
+    } catch (err) {
+      res.status(502).json({ error: err.message });
+    }
+  });
+
+  // Batch delayed quotes for paper trading portfolios & live watchlist (1 upstream call instead of N)
+  app.post('/api/quotes/batch', async (req, res) => {
+    try {
+      const symbols = Array.isArray(req.body?.symbols) ? req.body.symbols : [];
+      const refresh = Boolean(req.body?.refresh);
+      const quotes = await scannerService.getBatchQuotes(symbols, { refresh });
+      res.json({ quotes, fetchedAt: new Date().toISOString() });
     } catch (err) {
       res.status(502).json({ error: err.message });
     }
@@ -291,46 +357,40 @@ export function createApp({ scanner = null, store = null } = {}) {
       let totalInvested = 0;
       let totalMarketValue = 0;
 
-      const enrichedPositions = await Promise.all(
-        portfolio.positions.map(async (pos) => {
-          let currentPrice = null;
-          let priceTimestamp = null;
-          try {
-            const q = await scannerService.getStockQuote(pos.symbol);
-            currentPrice = q?.quote?.ltp ?? null;
-            priceTimestamp = q?.dataStatus?.sourceTimestamp ?? null;
-          } catch {
-            // fallback to latest candle close if quote unavailable
-            try {
-              const h = await scannerService.getStockHistory(pos.symbol, { timeframe: '1D', months: 6 });
-              const last = h.candles?.[h.candles.length - 1];
-              currentPrice = last?.close ?? null;
-              priceTimestamp = last?.timestamp ?? null;
-            } catch {
-              currentPrice = null;
-            }
-          }
+      const symbols = portfolio.positions.map((pos) => pos.symbol);
+      let quotesMap = {};
+      if (symbols.length > 0 && typeof scannerService.getBatchQuotes === 'function') {
+        try {
+          quotesMap = await scannerService.getBatchQuotes(symbols);
+        } catch {
+          quotesMap = {};
+        }
+      }
 
-          const investedValue = Number((pos.quantity * pos.avgBuyPrice).toFixed(2));
-          totalInvested += investedValue;
-          const marketValue = currentPrice !== null ? Number((pos.quantity * currentPrice).toFixed(2)) : null;
-          if (marketValue !== null) totalMarketValue += marketValue;
-          const unrealizedPnl = marketValue !== null ? Number((marketValue - investedValue).toFixed(2)) : null;
-          const unrealizedPnlPct = unrealizedPnl !== null && investedValue > 0
-            ? Number(((unrealizedPnl / investedValue) * 100).toFixed(2))
-            : null;
+      const enrichedPositions = portfolio.positions.map((pos) => {
+        const q = quotesMap[pos.symbol];
+        const currentPrice = q?.price ?? null;
+        const priceTimestamp = q?.sourceTimestamp ?? null;
 
-          return {
-            ...pos,
-            currentPrice,
-            priceTimestamp,
-            investedValue,
-            marketValue,
-            unrealizedPnl,
-            unrealizedPnlPct
-          };
-        })
-      );
+        const investedValue = Number((pos.quantity * pos.avgBuyPrice).toFixed(2));
+        totalInvested += investedValue;
+        const marketValue = currentPrice !== null ? Number((pos.quantity * currentPrice).toFixed(2)) : null;
+        if (marketValue !== null) totalMarketValue += marketValue;
+        const unrealizedPnl = marketValue !== null ? Number((marketValue - investedValue).toFixed(2)) : null;
+        const unrealizedPnlPct = unrealizedPnl !== null && investedValue > 0
+          ? Number(((unrealizedPnl / investedValue) * 100).toFixed(2))
+          : null;
+
+        return {
+          ...pos,
+          currentPrice,
+          priceTimestamp,
+          investedValue,
+          marketValue,
+          unrealizedPnl,
+          unrealizedPnlPct
+        };
+      });
 
       res.json({
         ...portfolio,
@@ -391,6 +451,7 @@ export function createApp({ scanner = null, store = null } = {}) {
     }
   });
 
+  app.locals.scannerService = scannerService;
   return app;
 }
 
@@ -399,6 +460,8 @@ if (isMain) {
   const port = Number(process.env.PORT || 3001);
   const app = createApp();
   app.listen(port, () => {
-    console.log(`StageScope server listening on http://localhost:${port}`);
+    console.log(`Stagion server listening on http://localhost:${port}`);
+    // Start persistent yfinance worker & pre-warm NIFTY 50 benchmark in background
+    app.locals.scannerService?.warmup?.();
   });
 }
