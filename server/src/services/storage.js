@@ -129,10 +129,10 @@ export class JsonStore {
     return this.data.alerts;
   }
 
-  addAlert({ symbol, type, message, stage = null, asOfTimestamp = null }) {
+  _addAlertNoSave({ symbol, type, message, stage = null, asOfTimestamp = null }) {
     const dedupeKey = `${symbol}:${type}:${stage || ''}:${asOfTimestamp || ''}`;
     const exists = this.data.alerts.find((a) => a.dedupeKey === dedupeKey);
-    if (exists) return exists;
+    if (exists) return { alert: exists, changed: false };
     const alert = {
       id: crypto.randomUUID(),
       dedupeKey,
@@ -149,7 +149,12 @@ export class JsonStore {
     if (this.data.alerts.length > 200) {
       this.data.alerts = this.data.alerts.slice(0, 200);
     }
-    this._save();
+    return { alert, changed: true };
+  }
+
+  addAlert(payload) {
+    const { alert, changed } = this._addAlertNoSave(payload);
+    if (changed) this._save();
     return alert;
   }
 
@@ -162,33 +167,53 @@ export class JsonStore {
   }
 
   // Stage history tracking for completed weekly scans
-  recordStageSnapshot(symbol, { stage, score, asOfTimestamp }) {
+  _recordStageSnapshotNoSave(symbol, { stage, score, asOfTimestamp }) {
     const cleanSymbol = String(symbol || '').toUpperCase();
-    if (!asOfTimestamp) return null;
+    if (!asOfTimestamp) return { alert: null, changed: false };
     if (!this.data.stageHistory[cleanSymbol]) {
       this.data.stageHistory[cleanSymbol] = [];
     }
     const history = this.data.stageHistory[cleanSymbol];
     const prev = history.length > 0 ? history[history.length - 1] : null;
     if (prev && prev.asOfTimestamp === asOfTimestamp) {
-      return null;
+      return { alert: null, changed: false };
     }
     history.push({ stage, score, asOfTimestamp, recordedAt: new Date().toISOString() });
     if (history.length > 52) {
       this.data.stageHistory[cleanSymbol] = history.slice(-52);
     }
-    this._save();
 
     if (prev && prev.stage !== stage) {
-      return this.addAlert({
+      const { alert } = this._addAlertNoSave({
         symbol: cleanSymbol,
         type: 'STAGE_CHANGE',
         stage,
         asOfTimestamp,
         message: `${cleanSymbol} shifted from ${prev.stage} to ${stage} on completed weekly candle ${asOfTimestamp}.`
       });
+      return { alert, changed: true };
     }
-    return null;
+    return { alert: null, changed: true };
+  }
+
+  recordStageSnapshot(symbol, payload) {
+    const { alert, changed } = this._recordStageSnapshotNoSave(symbol, payload);
+    if (changed) this._save();
+    return alert;
+  }
+
+  recordStageSnapshotsBatch(entries = []) {
+    if (!Array.isArray(entries) || entries.length === 0) return [];
+    let anyChanged = false;
+    const alerts = [];
+    for (const entry of entries) {
+      if (!entry?.symbol) continue;
+      const { alert, changed } = this._recordStageSnapshotNoSave(entry.symbol, entry);
+      if (changed) anyChanged = true;
+      if (alert) alerts.push(alert);
+    }
+    if (anyChanged) this._save();
+    return alerts;
   }
 
   getStageHistory(symbol) {
