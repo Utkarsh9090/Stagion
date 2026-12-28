@@ -1,0 +1,32 @@
+{
+  "rules": {
+    "users": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid",
+        "watchlist": {
+          ".indexOn": ["addedAt"],
+          "$symbol": {
+            ".validate": "newData.hasChildren(['symbol', 'addedAt']) && newData.child('symbol').isString() && newData.child('addedAt').isString()"
+          }
+        },
+        "paperPortfolio": {
+          "state": {
+            ".validate": "newData.hasChildren(['startingCash', 'cashBalance', 'realizedPnl', 'updatedAt']) && newData.child('startingCash').isNumber() && newData.child('cashBalance').isNumber() && newData.child('cashBalance').val() >= 0 && newData.child('realizedPnl').isNumber()"
+          },
+          "positions": {
+            "$symbol": {
+              ".validate": "newData.hasChildren(['symbol', 'quantity', 'avgBuyPrice']) && newData.child('quantity').isNumber() && newData.child('quantity').val() > 0 && newData.child('avgBuyPrice').isNumber() && newData.child('avgBuyPrice').val() > 0"
+            }
+          }
+        },
+        "paperOrders": {
+          ".indexOn": ["executedAt", "symbol"],
+          "$orderId": {
+            ".validate": "newData.hasChildren(['id', 'symbol', 'side', 'quantity', 'price', 'totalValue', 'executedAt']) && (newData.child('side').val() === 'BUY' || newData.child('side').val() === 'SELL') && newData.child('quantity').isNumber() && newData.child('quantity').val() > 0 && newData.child('price').isNumber() && newData.child('price').val() > 0"
+          }
+        }
+      }
+    }
+  }
+}
