@@ -1,11 +1,11 @@
-# StageScope — NSE Weinstein Stage & Capacity-to-Move Research Platform
+# Stagion — NSE Weinstein Stage & Capacity-to-Move Research Platform
 
-StageScope analyzes NSE-listed Indian equities using **deterministic Weinstein Stage Analysis** (30-week SMA, MA30 slope, breakout volume ratio, Mansfield RS vs NIFTY 50, base structure, and market regime gating) powered exclusively by **official NSE MCP servers**:
+Stagion analyzes NSE-listed Indian equities using **deterministic Weinstein Stage Analysis** (30-week SMA, MA30 slope, breakout volume ratio, Mansfield RS vs NIFTY 50, base structure, and market regime gating) powered exclusively by **official NSE MCP servers**:
 
 - **NSE Bhavcopy MCP**: `https://mcp.nseindia.in/bhavcopy/cm/mcp` (historical daily OHLCV, breadth, corporate actions)
 - **NSE CM Market MCP**: `https://mcp.nseindia.in/cmmkt/mcp` (near real-time snapshots, index constituents, sectoral indices)
 
-> **Research-Only Disclaimer**: StageScope is for educational and research purposes only. It does **not** connect to any broker, place orders, or provide investment advice.
+> **Research-Only Disclaimer**: Stagion is for educational and research purposes only. It does **not** connect to any broker, place orders, or provide investment advice.
 
 ## Quick Start
 
