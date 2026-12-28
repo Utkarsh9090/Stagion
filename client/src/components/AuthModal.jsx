@@ -67,11 +67,14 @@ export default function AuthModal({ initialMode = 'login', onClose, onSuccess })
     <div className="modal-backdrop" onClick={onClose}>
       <div className="auth-card" onClick={(e) => e.stopPropagation()}>
         <div className="auth-header">
-          <div>
-            <h2>{mode === 'login' ? 'Sign In to Stagion' : 'Create Your Account'}</h2>
-            <p className="muted small">
-              Unlock <strong>1→2 Transition breakouts</strong>, personal <strong>Watchlist</strong>, and <strong>Paper Trading</strong> synced with Firebase.
-            </p>
+          <div className="auth-title-block">
+            <img src="/stagion-logo.png" alt="Stagion" className="auth-logo" />
+            <div>
+              <h2>{mode === 'login' ? 'Sign In to Stagion' : 'Create Your Account'}</h2>
+              <p className="muted small">
+                Unlock <strong>1→2 Transition breakouts</strong>, personal <strong>Watchlist</strong>, and <strong>Paper Trading</strong> synced with Firebase.
+              </p>
+            </div>
           </div>
           <button className="chip-del" type="button" onClick={onClose} aria-label="Close">×</button>
         </div>

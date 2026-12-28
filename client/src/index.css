@@ -138,6 +138,23 @@ button, input, select {
   font-weight: 600;
   letter-spacing: -0.02em;
 }
+.stg-brand-logo {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  display: block;
+}
+.auth-title-block {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.auth-logo {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
 
 .stg-nav {
   display: flex;
@@ -1329,6 +1346,16 @@ button, input, select {
   letter-spacing: -0.02em;
   flex-wrap: wrap;
 }
+.stg-sum-val.pos-text,
+.stg-sum-val.pos {
+  color: var(--pass-text);
+  font-weight: 400;
+}
+.stg-sum-val.neg-text,
+.stg-sum-val.neg {
+  color: var(--fail-text);
+  font-weight: 400;
+}
 .stg-sum-pct {
   font-size: 12px;
   font-weight: 500;
@@ -1343,6 +1370,14 @@ button, input, select {
 .stg-pf-subline strong {
   color: var(--text-strong);
   font-weight: 600;
+}
+.stg-pf-subline strong.pos-text,
+.stg-pf-subline strong.pos {
+  color: var(--pass-text);
+}
+.stg-pf-subline strong.neg-text,
+.stg-pf-subline strong.neg {
+  color: var(--fail-text);
 }
 
 .stg-pf-table th {
@@ -1389,6 +1424,14 @@ button, input, select {
   border-bottom: none;
   font-weight: 600;
   color: var(--text-strong);
+}
+.stg-total-row td.pos-text,
+.stg-total-row td.pos {
+  color: var(--pass-text);
+}
+.stg-total-row td.neg-text,
+.stg-total-row td.neg {
+  color: var(--fail-text);
 }
 
 .stg-product-tag {

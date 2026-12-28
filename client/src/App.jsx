@@ -543,10 +543,7 @@ export default function App() {
             onClick={() => setTab('screener')}
             title="Stagion — NSE Weinstein Stage Terminal"
           >
-            <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
-              <path d="M16 3L29 14L16 29L3 14Z" fill="#ff5722" />
-              <path d="M16 3L29 14L16 17Z" fill="#ff8a65" />
-            </svg>
+            <img src="/stagion-logo.png" alt="Stagion" className="stg-brand-logo" />
             <strong>Stagion</strong>
           </button>
 
