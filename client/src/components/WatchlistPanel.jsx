@@ -1,19 +1,29 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { addUserWatchlistItem } from '../services/userDb.js';
 import ScreenerTable, { getStageMeta } from './ScreenerTable.jsx';
+
+function computeStageCounts(rows = []) {
+  const counts = {};
+  for (const r of rows) {
+    counts[r.stage] = (counts[r.stage] || 0) + 1;
+  }
+  return counts;
+}
 
 export default function WatchlistPanel({
   user = null,
   watchlists = [],
+  screenerRowsBySymbol = null,
+  positionsBySymbol = null,
   onOpenStock,
   onToggleWatchlist,
-  onRefreshLists,
+  onAddWatchlist,
+  onOpenOrder,
   onRequireAuth
 }) {
   const [rows, setRows] = useState([]);
-  const [stageCounts, setStageCounts] = useState({});
   const [loading, setLoading] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [error, setError] = useState(null);
   const [fetchedAt, setFetchedAt] = useState(null);
 
@@ -23,30 +33,91 @@ export default function WatchlistPanel({
   const [sortBy, setSortBy] = useState('score');
   const [sortDir, setSortDir] = useState('desc');
 
-  const watchlistSymbols = useMemo(() => watchlists.map((w) => w.symbol), [watchlists]);
+  const rowsRef = useRef([]);
+  rowsRef.current = rows;
+  const reqIdRef = useRef(0);
 
-  async function loadAnalysis() {
+  const watchlistSymbols = useMemo(() => watchlists.map((w) => w.symbol), [watchlists]);
+  const watchlistSet = useMemo(() => new Set(watchlistSymbols), [watchlistSymbols]);
+  const stageCounts = useMemo(() => computeStageCounts(rows), [rows]);
+
+  // Full refresh across all watchlist symbols (user clicked "Refresh Analysis")
+  async function loadFullAnalysis({ force = false } = {}) {
     if (!user || watchlistSymbols.length === 0) {
       setRows([]);
-      setStageCounts({});
       return;
     }
+    const reqId = ++reqIdRef.current;
     setLoading(true);
     setError(null);
     try {
-      const data = await api.analyzeBatch(watchlistSymbols);
+      const data = await api.analyzeBatch(watchlistSymbols, { refresh: force });
+      if (reqId !== reqIdRef.current) return;
       setRows(data.rows || []);
-      setStageCounts(data.stageCounts || {});
       setFetchedAt(data.fetchedAt || null);
     } catch (err) {
+      if (reqId !== reqIdRef.current) return;
       setError(err.message);
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current) setLoading(false);
     }
   }
 
+  // Incremental sync: reuse already-analyzed rows & screener data; only fetch missing symbols
   useEffect(() => {
-    loadAnalysis();
+    if (!user || watchlistSymbols.length === 0) {
+      reqIdRef.current += 1;
+      setRows([]);
+      setLoading(false);
+      return;
+    }
+
+    const existingMap = new Map(rowsRef.current.map((r) => [r.symbol, r]));
+    const nextRows = [];
+    const missing = [];
+
+    for (const sym of watchlistSymbols) {
+      if (existingMap.has(sym)) {
+        nextRows.push(existingMap.get(sym));
+      } else if (screenerRowsBySymbol?.has(sym)) {
+        nextRows.push(screenerRowsBySymbol.get(sym));
+      } else {
+        missing.push(sym);
+      }
+    }
+
+    // Immediately show everything we already have (0ms remove & 0ms screener-reuse add)
+    setRows(nextRows);
+
+    if (missing.length === 0) {
+      setLoading(false);
+      return;
+    }
+
+    const reqId = ++reqIdRef.current;
+    setLoading(true);
+    setError(null);
+    api.analyzeBatch(missing)
+      .then((data) => {
+        if (reqId !== reqIdRef.current) return;
+        const fetched = data?.rows || [];
+        const fetchedMap = new Map(fetched.map((r) => [r.symbol, r]));
+        setRows((prev) => {
+          const prevMap = new Map(prev.map((r) => [r.symbol, r]));
+          for (const [k, v] of fetchedMap.entries()) prevMap.set(k, v);
+          return watchlistSymbols
+            .map((sym) => prevMap.get(sym))
+            .filter(Boolean);
+        });
+        setFetchedAt(data.fetchedAt || null);
+      })
+      .catch((err) => {
+        if (reqId !== reqIdRef.current) return;
+        setError(err.message);
+      })
+      .finally(() => {
+        if (reqId === reqIdRef.current) setLoading(false);
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.uid, watchlistSymbols.join(',')]);
 
@@ -59,12 +130,18 @@ export default function WatchlistPanel({
     const sym = newSymbol.trim().toUpperCase().replace(/\.NS$/, '');
     if (!sym) return;
     setError(null);
+    setNewSymbol('');
+    setAdding(true);
     try {
-      await addUserWatchlistItem(user.uid, sym);
-      setNewSymbol('');
-      await onRefreshLists();
+      if (onAddWatchlist) {
+        await onAddWatchlist(sym);
+      } else {
+        await onToggleWatchlist?.(sym);
+      }
     } catch (err) {
       setError(err.message);
+    } finally {
+      setAdding(false);
     }
   }
 
@@ -113,10 +190,10 @@ export default function WatchlistPanel({
         <div>
           <h3>My Watchlist ({watchlists.length})</h3>
           <p className="muted small" style={{ margin: 0 }}>
-            Synced privately to Firebase for <strong>{user.email}</strong> — full Weinstein Stage &amp; score analysis via yfinance.
+            Live-synced to Firebase Realtime Database for <strong>{user.email}</strong> — full Weinstein Stage &amp; score analysis via yfinance.
           </p>
         </div>
-        <button className="btn btn-secondary" type="button" onClick={loadAnalysis} disabled={loading}>
+        <button className="btn btn-secondary" type="button" onClick={() => loadFullAnalysis({ force: true })} disabled={loading}>
           {loading ? 'Analyzing...' : '↻ Refresh Analysis'}
         </button>
       </div>
@@ -128,8 +205,13 @@ export default function WatchlistPanel({
           value={newSymbol}
           onChange={(e) => setNewSymbol(e.target.value.toUpperCase())}
         />
-        <button className="btn" type="submit">+ Add to Watchlist</button>
-        {fetchedAt && (
+        <button className="btn" type="submit" disabled={adding}>
+          {adding ? 'Adding...' : '+ Add to Watchlist'}
+        </button>
+        {loading && rows.length > 0 && (
+          <span className="small muted">Analyzing new stock(s)...</span>
+        )}
+        {fetchedAt && !loading && (
           <span className="small muted">Updated: {new Date(fetchedAt).toLocaleTimeString()}</span>
         )}
       </form>
@@ -194,7 +276,10 @@ export default function WatchlistPanel({
           onSort={handleSort}
           onOpenStock={onOpenStock}
           watchlistSymbols={watchlistSymbols}
+          watchlistSet={watchlistSet}
           onToggleWatchlist={onToggleWatchlist}
+          onOpenOrder={onOpenOrder}
+          positionsBySymbol={positionsBySymbol}
           mode="watchlist"
           emptyMessage={
             watchlists.length === 0

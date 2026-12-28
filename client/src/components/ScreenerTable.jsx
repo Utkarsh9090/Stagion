@@ -1,3 +1,5 @@
+import { useMemo } from 'react';
+
 const STAGE_META = {
   STAGE_1_TO_2_TRANSITION: { label: '1→2 Transition', cls: 'stage-s12' },
   STAGE_2_CONTINUATION_BREAKOUT: { label: 'S2 Breakout', cls: 'stage-s2b' },
@@ -25,11 +27,19 @@ export default function ScreenerTable({
   onSort = null,
   onOpenStock = null,
   watchlistSymbols = [],
+  watchlistSet = null,
   onToggleWatchlist = null,
+  onOpenOrder = null,
+  positionsBySymbol = null,
   mode = 'screener', // 'screener' | 'watchlist'
   emptyMessage = 'No stocks match the current filters.',
   onResetFilters = null
 }) {
+  const effectiveWatchSet = useMemo(
+    () => (watchlistSet instanceof Set ? watchlistSet : new Set(watchlistSymbols)),
+    [watchlistSet, watchlistSymbols]
+  );
+
   function renderSortArrow(col) {
     if (sortBy !== col) return <span className="sort-arrow muted">⇅</span>;
     return <span className="sort-arrow">{sortDir === 'asc' ? '↑' : '↓'}</span>;
@@ -72,7 +82,8 @@ export default function ScreenerTable({
         <tbody>
           {rows.map((r) => {
             const st = getStageMeta(r.stage);
-            const inWatch = watchlistSymbols.includes(r.symbol);
+            const inWatch = effectiveWatchSet.has(r.symbol);
+            const heldQty = positionsBySymbol?.get?.(r.symbol)?.quantity || 0;
             const scoreVal = typeof r.score === 'number' ? Math.max(0, Math.min(100, r.score)) : 0;
             const scoreTone = scoreVal >= 70 ? 'high' : scoreVal >= 45 ? 'mid' : 'low';
 
@@ -82,6 +93,11 @@ export default function ScreenerTable({
                   <button className="symbol-btn" onClick={() => onOpenStock?.(r.symbol)}>
                     {r.symbol}
                   </button>
+                  {heldQty > 0 && (
+                    <span className="held-tag" title={`Holding ${heldQty} paper shares`}>
+                      {heldQty} sh
+                    </span>
+                  )}
                 </td>
                 <td>
                   <span className="cap-pill">
@@ -131,15 +147,50 @@ export default function ScreenerTable({
                 </td>
                 <td className="small muted tabular nowrap">{r.asOfTimestamp || 'N/A'}</td>
                 <td className="actions-col">
-                  {onToggleWatchlist && (
-                    <button
-                      type="button"
-                      className={`icon-action ${inWatch ? 'saved' : ''}`}
-                      title={inWatch ? `Remove ${r.symbol} from watchlist` : `Add ${r.symbol} to watchlist`}
-                      onClick={() => onToggleWatchlist(r.symbol)}
-                    >
-                      {mode === 'watchlist' ? 'Remove' : (inWatch ? '★' : '☆')}
-                    </button>
+                  {mode === 'watchlist' ? (
+                    <div className="row-action-group">
+                      {onOpenOrder && (
+                        <>
+                          <button
+                            type="button"
+                            className="icon-action btn-buy-sm"
+                            title={`Paper BUY ${r.symbol} (default qty 10)`}
+                            onClick={() => onOpenOrder({ symbol: r.symbol, side: 'BUY', hintPrice: r.weeklyClose })}
+                          >
+                            Buy
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-action btn-sell-sm"
+                            title={`Paper SELL ${r.symbol}`}
+                            onClick={() => onOpenOrder({ symbol: r.symbol, side: 'SELL', hintPrice: r.weeklyClose })}
+                          >
+                            Sell
+                          </button>
+                        </>
+                      )}
+                      {onToggleWatchlist && (
+                        <button
+                          type="button"
+                          className="icon-action"
+                          title={`Remove ${r.symbol} from watchlist`}
+                          onClick={() => onToggleWatchlist(r.symbol)}
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    onToggleWatchlist && (
+                      <button
+                        type="button"
+                        className={`icon-action ${inWatch ? 'saved' : ''}`}
+                        title={inWatch ? `Remove ${r.symbol} from watchlist` : `Add ${r.symbol} to watchlist`}
+                        onClick={() => onToggleWatchlist(r.symbol)}
+                      >
+                        {inWatch ? '★' : '☆'}
+                      </button>
+                    )
                   )}
                 </td>
               </tr>

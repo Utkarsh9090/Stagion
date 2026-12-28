@@ -1,14 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { executeUserPaperOrder, getUserPaperPortfolio } from '../services/userDb.js';
+import {
+  DEFAULT_ORDER_QTY,
+  formatInr,
+  submitUnifiedPaperOrder
+} from '../services/paperOrderHelper.js';
 import WeeklyChart from './WeeklyChart.jsx';
 
 export default function StockDetail({
   user = null,
   symbol,
+  previewRow = null,
   onBack,
   watchlistSymbols = [],
+  watchlistSet = null,
   onToggleWatchlist,
+  paperCash = null,
+  positionsBySymbol = null,
+  onOpenOrder,
+  onOrderSuccess,
   onRequireAuth
 }) {
   const [analysis, setAnalysis] = useState(null);
@@ -24,50 +34,44 @@ export default function StockDetail({
   const [planResult, setPlanResult] = useState(null);
   const [saveMessage, setSaveMessage] = useState('');
 
-  // Paper trading quick box
-  const [paperQty, setPaperQty] = useState('10');
-  const [paperMsg, setPaperMsg] = useState('');
-  const [paperCash, setPaperCash] = useState(null);
-  const [heldQty, setHeldQty] = useState(0);
+  const chartCacheRef = useRef(new Map());
+  const chartReqIdRef = useRef(0);
 
-  async function refreshPaperSnapshot() {
-    if (!user?.uid) {
-      setPaperCash(null);
-      setHeldQty(0);
-      return;
-    }
-    try {
-      const pf = await getUserPaperPortfolio(user.uid);
-      setPaperCash(pf.cashBalance);
-      const pos = (pf.positions || []).find((p) => p.symbol === symbol);
-      setHeldQty(pos ? pos.quantity : 0);
-    } catch {
-      // non-fatal
-    }
-  }
+  // Paper trading quick box (uses the exact same unified executor & default qty 10)
+  const [paperQty, setPaperQty] = useState(String(DEFAULT_ORDER_QTY));
+  const [paperSubmitting, setPaperSubmitting] = useState(false);
+  const [paperMsg, setPaperMsg] = useState('');
+  const [paperErr, setPaperErr] = useState('');
+
+  const heldQty = positionsBySymbol?.get?.(symbol)?.quantity || 0;
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
+    setAnalysis(null);
+    setCandles([]);
+    setChartIndicators({});
     setPlanResult(null);
     setSaveMessage('');
     setPaperMsg('');
+    setPaperErr('');
+    setPaperQty(String(DEFAULT_ORDER_QTY));
     setTimeframe('1W');
+    chartReqIdRef.current += 1;
 
-    Promise.all([
-      api.getStockAnalysis(symbol),
-      api.getStockCandles(symbol, '1W', 24),
-      api.getOrderBook(symbol),
-      api.getNews(symbol)
-    ])
-      .then(([a, c, ob, nw]) => {
+    // Single round-trip for analysis + 1W chart + indicators
+    api.getStockAnalysis(symbol, { includeChart: true })
+      .then((a) => {
         if (!active) return;
         setAnalysis(a);
-        setCandles(c.candles || []);
-        setChartIndicators(c.indicators || {});
-        setOrderBook(ob);
-        setNews(nw);
+        const wCandles = a?.chart?.candles || [];
+        const wIndicators = a?.chart?.indicators || {};
+        setCandles(wCandles);
+        setChartIndicators(wIndicators);
+        if (wCandles.length > 0) {
+          chartCacheRef.current.set(`${symbol}:1W`, { candles: wCandles, indicators: wIndicators });
+        }
         setPlanResult(a.tradePlan || null);
       })
       .catch((err) => {
@@ -78,7 +82,9 @@ export default function StockDetail({
         if (active) setLoading(false);
       });
 
-    refreshPaperSnapshot();
+    // Non-blocking capability checks (never delay main detail/chart render)
+    api.getOrderBook(symbol).then((ob) => { if (active) setOrderBook(ob); }).catch(() => {});
+    api.getNews(symbol).then((nw) => { if (active) setNews(nw); }).catch(() => {});
 
     return () => {
       active = false;
@@ -88,15 +94,30 @@ export default function StockDetail({
 
   async function handleTimeframeChange(tf) {
     setTimeframe(tf);
+    const cacheKey = `${symbol}:${tf}`;
+    const cached = chartCacheRef.current.get(cacheKey);
+    if (cached) {
+      setCandles(cached.candles);
+      setChartIndicators(cached.indicators);
+      setChartLoading(false);
+      return;
+    }
+
+    const reqId = ++chartReqIdRef.current;
     setChartLoading(true);
     try {
       const c = await api.getStockCandles(symbol, tf, 24);
-      setCandles(c.candles || []);
-      setChartIndicators(c.indicators || {});
+      if (reqId !== chartReqIdRef.current) return;
+      const nextCandles = c.candles || [];
+      const nextIndicators = c.indicators || {};
+      chartCacheRef.current.set(cacheKey, { candles: nextCandles, indicators: nextIndicators });
+      setCandles(nextCandles);
+      setChartIndicators(nextIndicators);
     } catch (err) {
+      if (reqId !== chartReqIdRef.current) return;
       setSaveMessage(`Chart load error: ${err.message}`);
     } finally {
-      setChartLoading(false);
+      if (reqId === chartReqIdRef.current) setChartLoading(false);
     }
   }
 
@@ -106,26 +127,39 @@ export default function StockDetail({
       return;
     }
     setPaperMsg('');
-    const qty = Math.floor(Number(paperQty));
-    if (!Number.isFinite(qty) || qty <= 0) {
-      setPaperMsg('Enter a valid positive whole number quantity.');
-      return;
-    }
+    setPaperErr('');
+    setPaperSubmitting(true);
     try {
-      const q = await api.getStockQuote(symbol);
-      const px = q?.price ?? analysis?.quote?.ltp ?? analysis?.classification?.close;
-      if (!px) throw new Error('Unable to determine current price.');
-      const res = await executeUserPaperOrder(user.uid, { symbol, side, quantity: qty, price: px });
-      setPaperMsg(
-        `Paper ${side} saved to Firebase: ${res.order.quantity} ${symbol} @ ₹${res.order.price} (Dummy money)`
-      );
-      await refreshPaperSnapshot();
+      const res = await submitUnifiedPaperOrder({
+        user,
+        symbol,
+        side,
+        quantity: paperQty,
+        fallbackPrice: analysis?.quote?.ltp ?? analysis?.classification?.close ?? previewRow?.weeklyClose ?? null
+      });
+      setPaperMsg(res.message);
+      onOrderSuccess?.(res);
     } catch (err) {
-      setPaperMsg(`Error: ${err.message}`);
+      setPaperErr(err.message);
+    } finally {
+      setPaperSubmitting(false);
     }
   }
 
-  const inWatchlist = watchlistSymbols.includes(symbol);
+  function handleHeaderOrder(side) {
+    if (!user?.uid) {
+      onRequireAuth?.('login');
+      return;
+    }
+    const hintPrice = analysis?.quote?.ltp ?? analysis?.classification?.close ?? previewRow?.weeklyClose ?? null;
+    if (onOpenOrder) {
+      onOpenOrder({ symbol, side, hintPrice });
+    } else {
+      handlePaperTrade(side);
+    }
+  }
+
+  const inWatchlist = watchlistSet instanceof Set ? watchlistSet.has(symbol) : watchlistSymbols.includes(symbol);
 
   async function handleCalcPlan(e) {
     e.preventDefault();
@@ -158,6 +192,76 @@ export default function StockDetail({
     }
   }
 
+  if (loading && previewRow) {
+    return (
+      <div className="detail-view">
+        <div className="detail-header">
+          <div>
+            <button className="btn btn-secondary" onClick={onBack}>← Back to Screener</button>
+            <h2 className="detail-title">
+              {symbol}{' '}
+              <span className={`badge badge-${(previewRow.action || 'avoid').toLowerCase()}`}>
+                {previewRow.action || 'N/A'}
+              </span>
+            </h2>
+            <p className="muted">
+              Completed wk: <strong>{previewRow.asOfTimestamp || 'N/A'}</strong> | Wk Close:{' '}
+              <strong>{previewRow.weeklyClose !== null && previewRow.weeklyClose !== undefined ? `₹${previewRow.weeklyClose}` : 'N/A'}</strong> | Loading chart &amp; metadata...
+            </p>
+          </div>
+          <div className="detail-header-actions">
+            <button
+              type="button"
+              className="btn btn-buy"
+              onClick={() => handleHeaderOrder('BUY')}
+            >
+              Buy
+            </button>
+            <button
+              type="button"
+              className="btn btn-sell"
+              onClick={() => handleHeaderOrder('SELL')}
+            >
+              Sell
+            </button>
+            <button className="btn" onClick={() => onToggleWatchlist(symbol)}>
+              {inWatchlist ? '★ In Watchlist' : '☆ Add to Watchlist'}
+            </button>
+          </div>
+        </div>
+
+        <div className="summary-grid">
+          <div className="kpi-card">
+            <div className="kpi-label">Weinstein Stage</div>
+            <div className="kpi-value">{previewRow.stage?.replaceAll('_', ' ') || 'N/A'}</div>
+            <div className="kpi-sub">Coverage: {previewRow.coveragePct ?? 0}%</div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Score</div>
+            <div className="kpi-value">{previewRow.score ?? 'N/A'} / 100</div>
+            <div className="kpi-sub">Score coverage: {previewRow.coveragePct ?? 0}%</div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">MA30 / Slope (4w)</div>
+            <div className="kpi-value">{previewRow.ma30?.toFixed(2) ?? 'N/A'}</div>
+            <div className="kpi-sub">
+              {previewRow.slopePct !== null && previewRow.slopePct !== undefined ? `${previewRow.slopePct}% (${previewRow.slopeDirection})` : 'N/A'}
+            </div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Mansfield RS / Vol Ratio</div>
+            <div className="kpi-value">{previewRow.mansfieldRs !== null && previewRow.mansfieldRs !== undefined ? `${previewRow.mansfieldRs}%` : 'N/A'}</div>
+            <div className="kpi-sub">Vol ratio: {previewRow.volumeRatio !== null && previewRow.volumeRatio !== undefined ? `${previewRow.volumeRatio}x` : 'N/A'}</div>
+          </div>
+        </div>
+
+        <div className="panel">
+          <h3>Interactive Chart &amp; Indicators (Weinstein Stage View)</h3>
+          <div className="chart-loading">Loading {symbol} weekly chart &amp; indicators...</div>
+        </div>
+      </div>
+    );
+  }
   if (loading) return <div className="panel">Loading {symbol} analysis from yfinance...</div>;
   if (error) return <div className="panel error-box">Failed to load {symbol}: {error}</div>;
   if (!analysis) return null;
@@ -205,9 +309,25 @@ export default function StockDetail({
             <strong>{quote?.ltp ?? 'N/A'}</strong> ({quote?.percentChange !== null && quote?.percentChange !== undefined ? `${quote.percentChange}%` : 'N/A'})
           </p>
         </div>
-        <button className="btn" onClick={() => onToggleWatchlist(symbol)}>
-          {inWatchlist ? '★ In Watchlist' : '☆ Add to Watchlist'}
-        </button>
+        <div className="detail-header-actions">
+          <button
+            type="button"
+            className="btn btn-buy"
+            onClick={() => handleHeaderOrder('BUY')}
+          >
+            Buy
+          </button>
+          <button
+            type="button"
+            className="btn btn-sell"
+            onClick={() => handleHeaderOrder('SELL')}
+          >
+            Sell
+          </button>
+          <button className="btn" onClick={() => onToggleWatchlist(symbol)}>
+            {inWatchlist ? '★ In Watchlist' : '☆ Add to Watchlist'}
+          </button>
+        </div>
       </div>
 
       <div className="summary-grid">
@@ -266,27 +386,60 @@ export default function StockDetail({
         ) : (
           <>
             <p className="muted small">
-              Virtual Cash: <strong>{paperCash !== null ? `₹${Number(paperCash).toLocaleString('en-IN')}` : 'N/A'}</strong> | Held: <strong>{heldQty} shares</strong> | Executed at delayed yfinance quote (no real money).
+              Virtual Cash: <strong>{formatInr(paperCash)}</strong> | Held: <strong>{heldQty} shares</strong> | Est. Price: <strong>{formatInr(quote?.ltp ?? classification?.close)}</strong> | Executed at delayed yfinance quote (no real money).
             </p>
             <div className="inline-form">
-              <label>
-                Quantity:{' '}
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                Quantity:
+                <button
+                  type="button"
+                  className="btn btn-secondary qty-step-btn"
+                  disabled={paperSubmitting || Number(paperQty) <= 1}
+                  onClick={() => setPaperQty(String(Math.max(1, (Math.floor(Number(paperQty)) || DEFAULT_ORDER_QTY) - 1)))}
+                >
+                  −
+                </button>
                 <input
                   type="number"
                   min="1"
                   step="1"
+                  style={{ width: 84 }}
                   value={paperQty}
                   onChange={(e) => setPaperQty(e.target.value)}
                 />
+                <button
+                  type="button"
+                  className="btn btn-secondary qty-step-btn"
+                  disabled={paperSubmitting}
+                  onClick={() => setPaperQty(String((Math.floor(Number(paperQty)) || 0) + 1))}
+                >
+                  +
+                </button>
               </label>
-              <button className="btn btn-buy" type="button" onClick={() => handlePaperTrade('BUY')}>
-                Paper BUY
+              <button
+                className="btn btn-buy"
+                type="button"
+                disabled={paperSubmitting}
+                onClick={() => handlePaperTrade('BUY')}
+              >
+                {paperSubmitting ? 'Processing...' : `Paper BUY (${Math.max(0, Math.floor(Number(paperQty)) || 0)})`}
               </button>
-              <button className="btn btn-sell" type="button" onClick={() => handlePaperTrade('SELL')}>
-                Paper SELL
+              <button
+                className="btn btn-sell"
+                type="button"
+                disabled={paperSubmitting}
+                onClick={() => handlePaperTrade('SELL')}
+              >
+                {paperSubmitting ? 'Processing...' : `Paper SELL (${Math.max(0, Math.floor(Number(paperQty)) || 0)})`}
               </button>
+              {(quote?.ltp ?? classification?.close) && Number(paperQty) > 0 && (
+                <span className="small muted tabular">
+                  Est. Value: <strong>{formatInr((quote?.ltp ?? classification?.close) * Math.floor(Number(paperQty)))}</strong>
+                </span>
+              )}
             </div>
-            {paperMsg && <p className="small">{paperMsg}</p>}
+            {paperErr && <div className="error-inline" style={{ marginBottom: 0 }}>{paperErr}</div>}
+            {paperMsg && <div className="panel ok-box small" style={{ padding: '8px 12px', marginBottom: 0 }}>{paperMsg}</div>}
           </>
         )}
       </div>
